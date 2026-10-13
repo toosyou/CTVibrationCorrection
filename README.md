@@ -10,6 +10,10 @@ The method has three steps.
 2. **Horizontal step.** The sinogram of one detector row is ramp-filtered, smoothed with a Gaussian along the detector and resampled on a grid four times finer. The displacements are then refined by gradient descent, from coarse to fine scales. The loss is the total variation of the slice that is backprojected from the shifted sinogram.
 3. **Vertical step** (optional). The same descent on the rows around that slice refines the vertical displacements.
 
+![Correction of simulated vibration on the synthetic lung CT data](docs/lung_correction.png)
+
+*Correction of simulated vibration on the synthetic lung CT data. One reconstructed slice (a) from the uncorrected projections, (b) after naive stabilization, (c) after the horizontal step, (d) after the vertical step and (e) with the true displacements. The insets magnify the outlined region three times. (f) Horizontal and vertical displacement error of the uncorrected projections, after naive stabilization and after both steps, for each of six sets of simulated displacements, without added noise. The CT volume is from the Lung-PET-CT-Dx collection of The Cancer Imaging Archive (CC BY 4.0).*
+
 ## Files
 
 | File | Content |
@@ -158,6 +162,6 @@ The eight scans (HeLa1, HeLa2, A1, A2, A4, A6, A7, B2) are from Cheng et al., *P
 - **Detector width.** `cuda_recon.FBP` rejected widths that are not a multiple of 8 pixels on our GPU (`cudaErrorInvalidValue`). Crop or pad the projections if this happens.
 - **Orientation.** `cuda_recon.FBP` counts the angles from the first projection, so a scan that starts at −70° is reconstructed rotated by 70° against the laboratory frame.
 
-## Third-party code
+## License
 
-torch-radon is licensed under the GNU General Public License v3.0. It is not part of this repository and is downloaded by the install script.
+This code is released under the MIT License (see `LICENSE`). torch-radon is licensed under the GNU General Public License v3.0. It is not part of this repository and is downloaded by the install script.
