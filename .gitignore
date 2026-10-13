@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+
+# built by scripts/install_torch_radon.sh
+/torch-radon/
+
+# data and outputs
+/data/
+/out/
+/demo_out/
+*.npy
+*.txrm
+*.xrm
+*.ipt
+*.ipt3
+*.dcm
+*.mp4

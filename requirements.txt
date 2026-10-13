@@ -1,0 +1,16 @@
+# Versions the results of the paper were produced with (Python 3.11, CUDA 12.9).
+# Install with:  pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu129
+# torch-radon is not on this list: build it with scripts/install_torch_radon.sh
+numpy==2.2.6
+scipy==1.17.1
+opencv-contrib-python==4.14.0.94
+torch==2.13.0+cu129
+cupy-cuda12x==14.2.0
+tqdm==4.70.1
+
+# only for make_lung.py
+pydicom==3.0.2
+
+# only for reading .txrm scans and .xrm flat fields (needs numpy < 2.3)
+xrmreader==2.9.1
+dxchange @ git+https://github.com/data-exchange/dxchange.git@93c0f11ce1f63cd4bbbca6275d0c3634a1cac5f4
