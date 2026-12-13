@@ -46,24 +46,25 @@ if __name__ == '__main__':
     ap.add_argument('--thetas', help='.npy of the projection angles in radians')
     ap.add_argument('--background', help='flat-field image, .xrm or .npy')
     ap.add_argument('--keep', type=int, help='use the first KEEP projections only')
-    ap.add_argument('--z-index', type=int, help='detector row of the horizontal step')
+    ap.add_argument('--z-index', type=int, help='central detector row of both refinement steps')
+    ap.add_argument('--row-offsets', type=int, nargs='+', default=shake_correction.ROW_OFFSETS, help='rows of the horizontal step relative to --z-index (default: -40 -20 0 20 40)')
     ap.add_argument('--scales', type=int, nargs='+', help='projections per parameter, coarse to fine')
     ap.add_argument('--iters', type=int, help='largest number of iterations per scale')
     ap.add_argument('--circle-ratio', type=float, help='mask radius as a fraction of half the slice width')
     ap.add_argument('--region', type=int, nargs=4, metavar=('X0', 'X1', 'Y0', 'Y1'), help='restrict the loss to this region of the slice')
     ap.add_argument('--sigma', type=float, help='Gaussian width of the horizontal step in pixels')
     ap.add_argument('--keypoints', choices=['SIFT', 'ORB'], help='keypoint detector of naive stabilization')
-    ap.add_argument('--vertical', action=argparse.BooleanOptionalAction, help='run the vertical step')
-    ap.add_argument('--constrained', action='store_true', help='horizontal step with the normalized loss and the pinned object position')
+    ap.add_argument('--vertical', action=argparse.BooleanOptionalAction, default=True, help='run the vertical step')
+    ap.add_argument('--normalize', action=argparse.BooleanOptionalAction, default=True, help='divide the total variation by the root-mean-square gradient')
+    ap.add_argument('--pin', action=argparse.BooleanOptionalAction, default=True, help='keep the horizontal step from translating the object')
     ap.add_argument('--true-shifts', nargs=2, metavar=('DX', 'DY'), help='.npy files of the true displacements, to print the errors')
-    ap.add_argument('--reconstruct', type=int, nargs='*', metavar='ROW', help='rows to reconstruct; without rows, the row of the horizontal step')
+    ap.add_argument('--reconstruct', type=int, nargs='*', metavar='ROW', help='rows to reconstruct; without rows, the row --z-index')
     ap.add_argument('--verbose', action='store_true')
     args = ap.parse_args()
 
-    setting = dict(datasets.SETTINGS[args.dataset]) if args.dataset else dict(naive_params=dict(method='SIFT'), sigma=3, vertical=False)
+    setting = dict(datasets.SETTINGS[args.dataset]) if args.dataset else dict(naive_params=dict(method='SIFT'), sigma=3)
     if args.z_index is not None: setting['z_index'] = args.z_index
     if args.sigma is not None: setting['sigma'] = args.sigma
-    if args.vertical is not None: setting['vertical'] = args.vertical
     if args.keypoints is not None: setting['naive_params'] = dict(setting['naive_params'], method=args.keypoints)
     if args.scales is not None:
         setting['gd_params'] = datasets.scales(args.scales, 1.0)
@@ -80,8 +81,8 @@ if __name__ == '__main__':
     print('settings', setting)
 
     t = time.time()
-    result = shake_correction.correct(projections, thetas, constrained=args.constrained, verbose=args.verbose,
-                                      device=torch.device('cuda'), **setting)
+    result = shake_correction.correct(projections, thetas, row_offsets=args.row_offsets, normalize=args.normalize, pin=args.pin,
+                                      vertical=args.vertical, verbose=args.verbose, device=torch.device('cuda'), **setting)
     print(f'displacements estimated in {time.time() - t:.1f} s')
 
     os.makedirs(args.out, exist_ok=True)

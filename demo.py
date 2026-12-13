@@ -1,12 +1,12 @@
 '''
 Check of the installation on a small synthetic object, with no data needed.
 
-    python demo.py [--constrained]
+    python demo.py
 
 Spheres are projected at 180 angles, every projection is displaced by up to 8 pixels on both axes, and the three
 steps are run. Prints the displacement error after each step and writes the slice before and after to demo_out/.
 '''
-import argparse, os
+import os
 
 import cv2 as cv
 import numpy as np
@@ -16,10 +16,6 @@ from torch_radon import Radon
 import datasets
 import shake_correction
 from run import shift_errors, to8
-
-ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('--constrained', action='store_true', help='horizontal step with the normalized loss and the pinned object position')
-args = ap.parse_args()
 
 device = torch.device('cuda')
 rng = np.random.default_rng(0)
@@ -46,8 +42,7 @@ projections = shake_correction.shift_projections(clean, true_dx, true_dy)
 
 z_index = n_slices // 2
 result = shake_correction.correct(projections, thetas, z_index, datasets.scales((32, 8, 2), 1.0, n_iters=500), sigma=2,
-                                  naive_params=dict(method='SIFT', steps=2), constrained=args.constrained, vertical=True,
-                                  device=device)
+                                  naive_params=dict(method='SIFT', steps=2), device=device)
 
 zeros = np.zeros(n_angles)
 states = (('uncorrected', zeros, zeros), ('naive stabilization', result['naive_dx'], result['naive_dy']),

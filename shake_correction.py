@@ -2,8 +2,11 @@
 Vibration correction for parallel-beam tomography in three steps:
 
     1. naive stabilization      naive_stable, reduce_empty
-    2. horizontal displacement  x_gd_correction (gradient descent on one smoothed, upsampled filtered sinogram)
-    3. vertical displacement    y_gd_correction (gradient descent on the neighboring rows, optional)
+    2. horizontal displacement  x_gd_correction (the normalized total variation of temporary slices of five rows,
+                                read from smoothed, upsampled filtered sinograms)
+    3. vertical displacement    y_gd_correction (the normalized total variation of a temporary slab of five adjacent rows)
+
+Steps 2 and 3 are optimized with Adam through the differentiable backprojection of torch-radon.
 
 correct() runs the steps in order and reconstruct() applies the result. Conventions are in the README.
 '''
@@ -263,45 +266,53 @@ def loss_mask(H, circle_ratio, region_crop=None, device=None):
 
     return mask
 
-def total_variation(X, kernel, normalize=False):
+def total_variation(X, kernel, normalize=True):
     '''
-    Mean Sobel gradient magnitude of the masked slice X (H, H).
-    With normalize it is divided by the root-mean-square gradient, so it does not fall when the slice empties
+    Mean gradient magnitude of the masked image X.
+    With normalize it is divided by the root-mean-square gradient, so it does not fall when the image empties
+
+    args:
+        X: a slice (H, H), or a slab (n_rows, H, H) of adjacent rows. A slab adds the difference between neighboring
+           rows to the gradient, scaled to the gain of the Sobel kernel (8)
     '''
-    X = X.reshape(1, 1, *X.shape)
-    x_grad = torch.nn.functional.conv2d(X, kernel, padding='valid')
-    y_grad = torch.nn.functional.conv2d(X, torch.transpose(kernel, 2, 3), padding='valid')
+    slab = X if X.ndim == 3 else X[None]
+    x_grad = torch.nn.functional.conv2d(slab[:, None], kernel, padding='valid')[:, 0]
+    y_grad = torch.nn.functional.conv2d(slab[:, None], torch.transpose(kernel, 2, 3), padding='valid')[:, 0]
     squared = x_grad**2 + y_grad**2
+    if len(slab) > 1:
+        squared = squared[:-1] + (8 * (slab[1:] - slab[:-1])[:, 1:-1, 1:-1])**2
     loss = torch.mean((squared + 1e-8) ** 0.5)
     if normalize:
         loss = loss / (torch.sqrt(torch.mean(squared)) + 1e-8)
     return loss
 
-def x_gd_correction(sinogram, thetas, prev_dx=None, n_iters=500, scale_factor=16, patient=60, circle_ratio=0.8, region_crop=None, sigma=2, upsample=4, lr=1e-3, normalize=False, pin=False, verbose=False, device=None):
+def x_gd_correction(sinograms, thetas, prev_dx=None, n_iters=500, scale_factor=16, patience=60, circle_ratio=0.8, region_crop=None, sigma=2, upsample=4, lr=1e-3, normalize=True, pin=True, verbose=False, device=None):
     '''
-    One scale of the horizontal step. The filtered sinogram is blurred along the detector, upsampled
-    band-limited and read with linear interpolation at the shifted positions
+    One scale of the horizontal step. All rows share one shift per projection. The filtered sinogram of every row is
+    blurred along the detector, upsampled band-limited and read with linear interpolation at the shifted positions.
+    The loss is the mean over the rows of the total variation of their slices
 
     args:
-        sinogram: (n_angles, width) naively stabilized sinogram, not filtered
+        sinograms: (n_rows, n_angles, width) naively stabilized sinograms, not filtered. One row may be given as (n_angles, width)
         thetas: (n_angles, ) array of projection angles in radians
-        prev_dx: (n_angles, ) sum of the shifts of the earlier scales in pixels
+        prev_dx: (n_angles, ) result of the earlier scale in pixels, zeros if None
         scale_factor: projections per free parameter of the shift curve
+        patience: stop after this many iterations without a lower loss
         circle_ratio, region_crop: the mask of the loss, see loss_mask
         sigma: standard deviation of the Gaussian blur along the detector in pixels
         upsample: factor of the fine grid
-        normalize, pin: the two optional constraints, meant to be used together.
-                        normalize divides the loss by the root-mean-square gradient of the masked slice.
-                        pin removes b cos(theta) + c sin(theta) from the summed shift curve at every
-                        iteration, so the descent cannot translate the object
+        normalize: divide the total variation of every slice by its root-mean-square gradient
+        pin: remove b cos(theta) + c sin(theta) from the shift curve at every iteration, so the optimization
+             cannot translate the object
 
     return:
-        shifts: (n_angles, ) shifts of this scale in pixels, in the center_offset sign of FBP.run
+        dx: (n_angles, ) shifts in pixels with the earlier scales included, in the center_offset sign of FBP.run
     '''
-    W, H = sinogram.shape
+    sinograms = np.asarray(sinograms, dtype=np.float32)
+    if sinograms.ndim == 2: sinograms = sinograms[None]
+    _, W, H = sinograms.shape
     sobal_kernel = sobel_kernel(device)
     mask = loss_mask(H, circle_ratio, region_crop, device)
-    constrained = normalize or pin
 
     if prev_dx is not None:
         prev_dx = torch.tensor(prev_dx, dtype=torch.float32, device=device) / H * 2
@@ -312,13 +323,15 @@ def x_gd_correction(sinogram, thetas, prev_dx=None, n_iters=500, scale_factor=16
         B = np.stack([np.cos(thetas), np.sin(thetas)], axis=1)
         Q = torch.tensor(np.eye(W) - B @ np.linalg.pinv(B), dtype=torch.float32, device=device) # removes the object translation
 
-    # ramp filter, scaled to zero mean and unit variance
-    filtered = apply_filter(sinogram, device)
-    filtered = (filtered - filtered.mean()) / (filtered.std() + 1e-8)
-    grid = smooth_upsample_sinogram(filtered, sigma, upsample) # W, upsample * (H - 1) + 1
-    n_grid = grid.shape[1]
+    # ramp filter, every row scaled on its own to zero mean and unit variance
+    grids = list()
+    for sinogram in sinograms:
+        filtered = apply_filter(sinogram, device)
+        filtered = (filtered - filtered.mean()) / (filtered.std() + 1e-8)
+        grids.append(smooth_upsample_sinogram(filtered, sigma, upsample)) # W, upsample * (H - 1) + 1
+    n_grid = grids[0].shape[1]
 
-    shifts = torch.zeros((W // scale_factor, ), dtype=torch.float32, requires_grad=True, device=device)
+    shifts = torch.zeros((max(2, W // scale_factor), ), dtype=torch.float32, requires_grad=True, device=device)
     pixels = torch.arange(H, dtype=torch.float32, device=device)
 
     radon = Radon(H, thetas, clip_to_circle=True)
@@ -342,10 +355,13 @@ def x_gd_correction(sinogram, thetas, prev_dx=None, n_iters=500, scale_factor=16
         positions = positions.clamp(0, n_grid - 1)
         left = positions.detach().floor().clamp(max=n_grid - 2).long()
         w = positions - left
-        y = grid.gather(1, left) * (1 - w) + grid.gather(1, left + 1) * w
 
-        X = torch.flip(radon.backward(y), [1]) * mask
-        loss = total_variation(X, sobal_kernel, normalize)
+        losses = list()
+        for grid in grids:
+            y = grid.gather(1, left) * (1 - w) + grid.gather(1, left + 1) * w
+            X = torch.flip(radon.backward(y), [1]) * mask
+            losses.append(total_variation(X, sobal_kernel, normalize))
+        loss = sum(losses) / len(losses)
         loss.backward()
         optimizer.step()
 
@@ -354,33 +370,26 @@ def x_gd_correction(sinogram, thetas, prev_dx=None, n_iters=500, scale_factor=16
 
         if loss.item() < best_loss:
             best_loss = loss.item()
-            # The constrained variant keeps the curve the loss was computed from, the unconstrained step
-            # the parameters after the update that followed. Both are kept as they were run for the paper
-            best_shifts = interpolated_shifts.detach().clone() if constrained else shifts.clone()
+            best_shifts = interpolated_shifts.detach().clone()
             best_iter = i
 
-        if i - best_iter > patient:
-            if verbose: print(f"Early stopping at iteration {i+1}, no improvement for {patient} iterations.")
+        if i - best_iter > patience:
+            if verbose: print(f"Early stopping at iteration {i+1}, no improvement for {patience} iterations.")
             break
 
+    if best_shifts is None:
+        raise FloatingPointError('the loss of the horizontal step is not finite')
     if verbose: print(f"Best shifts found at iteration {best_iter+1} with loss: {best_loss:.6f}")
 
-    if constrained:
-        final_shifts = best_shifts - prev_dx
-    else:
-        # interpolate the shifts to the original resolution
-        final_shifts = torch.nn.functional.interpolate(best_shifts[None, None, ...], W, mode='linear')[0, 0]
-    final_shifts = final_shifts.cpu().detach().numpy()
+    return best_shifts.cpu().numpy().astype(np.float64) * H / 2
 
-    return final_shifts * H / 2
-
-def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector_sigma=2, lr=0.05, patient=60, circle_ratio=1.0, region_crop=None, upsample_z=4, verbose=False, device=None):
+def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector_sigma=2, lr=0.05, patience=60, circle_ratio=1.0, region_crop=None, upsample_z=4, slab=5, normalize=True, verbose=False, device=None):
     '''
-    Vertical step: gradient descent on the rows around the slice
+    Vertical step. Adjacent rows are read at the shifted heights and backprojected into a slab, whose total variation is the loss
 
     args:
         sinogram: (N, n_angles, width) rows around the slice, horizontally corrected.
-                  The rows must cover the vertical error: (N-1)/2 has to exceed its largest value
+                  The rows must cover the vertical error: (N-1)/2 has to exceed its largest value plus slab // 2
         thetas: (n_angles, ) array of projection angles in radians
         original_dy: (n_angles, ) starting vertical shift in rows, zeros if None
         gd_params: list of stages, run coarse to fine. Each has
@@ -389,11 +398,13 @@ def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector
                           the two neighboring rows; with blur the minimum is biased, so it ends at 0
                    n_iters: number of iterations
         detector_sigma: Gaussian blur along the detector in pixels, kept in every stage.
-                        Without it the descent does not move on noisy projections
+                        Without it the optimization does not move on noisy projections
         upsample_z: the filtered rows are resampled band-limited on a grid this many times finer along z
                     before the linear interpolation, as x_gd_correction does along the detector.
                     With 1 (plain linear interpolation between rows) noise pulls the shifts toward
                     half-integer rows, where two rows are averaged
+        slab: number of adjacent rows reconstructed together (odd)
+        normalize: divide the total variation of the slab by its root-mean-square gradient
 
     return:
         dy: (n_angles, ) vertical shift in rows, zero mean: angle i is read at row (N-1)/2 + dy[i]
@@ -408,6 +419,8 @@ def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector
     sinogram = np.asarray(sinogram, dtype=np.float32)
     N, W, H = sinogram.shape
     center = (N - 1) / 2
+    if slab < 1 or slab % 2 == 0: raise ValueError('slab has to be an odd number of rows')
+    offsets = range(-(slab // 2), slab // 2 + 1)
 
     sobal_kernel = sobel_kernel(device)
     mask = loss_mask(H, circle_ratio, region_crop, device)
@@ -447,14 +460,16 @@ def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector
             interpolated_shifts = torch.nn.functional.interpolate(shifts[None, None, ...], W, mode='linear')[0, 0]
             interpolated_shifts = interpolated_shifts - interpolated_shifts.mean() + prev_dy
 
-            # linear interpolation between the two neighboring rows of the fine grid, per angle
-            z = ((interpolated_shifts + center) * upsample_z).clamp(0, n_rows - 1)
-            z0 = z.detach().floor().clamp(max=n_rows - 2).long()
-            w = (z - z0)[:, None]
-            y = rows[z0, angle_index] * (1 - w) + rows[z0 + 1, angle_index] * w
+            # linear interpolation between the two neighboring rows of the fine grid, per angle, for every row of the slab
+            slices = list()
+            for offset in offsets:
+                z = ((interpolated_shifts + center + offset) * upsample_z).clamp(0, n_rows - 1)
+                z0 = z.detach().floor().clamp(max=n_rows - 2).long()
+                w = (z - z0)[:, None]
+                y = rows[z0, angle_index] * (1 - w) + rows[z0 + 1, angle_index] * w
+                slices.append(torch.flip(radon.backward(y), [1]) * mask)
 
-            X = torch.flip(radon.backward(y), [1]) * mask
-            loss = total_variation(X, sobal_kernel)
+            loss = total_variation(torch.stack(slices), sobal_kernel, normalize)
             loss.backward()
             optimizer.step()
 
@@ -466,8 +481,8 @@ def y_gd_correction(sinogram, thetas, original_dy=None, gd_params=None, detector
                 best_dy = interpolated_shifts.detach().clone()
                 best_iter = i
 
-            if i - best_iter > patient:
-                if verbose: print(f"Early stopping at iteration {i+1}, no improvement for {patient} iterations.")
+            if i - best_iter > patience:
+                if verbose: print(f"Early stopping at iteration {i+1}, no improvement for {patience} iterations.")
                 break
 
         if verbose: print(f"Best shifts found at iteration {best_iter+1} with loss: {best_loss:.6f}")
@@ -485,19 +500,24 @@ def rows_for_y(projections, dx, dy, z_index, k_rows=12):
     band = shift_projections(projections[:, lo:hi], np.asarray(dx, np.float32), np.asarray(dy, np.float32))
     return np.ascontiguousarray(np.swapaxes(band[:, z_index - k_rows - lo:z_index + k_rows + 1 - lo], 0, 1))
 
-def correct(projections, thetas, z_index, gd_params, sigma=3, naive_params=None, constrained=False, vertical=False, k_rows=12, verbose=False, device=None):
+# rows of the horizontal step, relative to z_index
+ROW_OFFSETS = (-40, -20, 0, 20, 40)
+
+def correct(projections, thetas, z_index, gd_params, sigma=3, naive_params=None, row_offsets=ROW_OFFSETS, normalize=True, pin=True, vertical=True, k_rows=12, verbose=False, device=None):
     '''
     The whole method on one scan
 
     args:
         projections: (n_angles, H, W) float32 array, scaled to [0, 1]
         thetas: (n_angles, ) array of projection angles in radians
-        z_index: detector row whose sinogram the horizontal step optimizes
+        z_index: central detector row of the horizontal and the vertical step
         gd_params: list of scales of the horizontal step, run coarse to fine. Each is a dict of arguments of
                    x_gd_correction: n_iters, scale_factor, circle_ratio and optionally region_crop
         sigma: Gaussian width of the horizontal step in pixels
         naive_params: arguments of naive_stable
-        constrained: use the two optional constraints in the horizontal step
+        row_offsets: rows of the horizontal step relative to z_index, which share one shift per projection
+        normalize: divide the total variation by the root-mean-square gradient, in both steps
+        pin: keep the horizontal step from translating the object
         vertical: run the vertical step
         k_rows: rows on each side of z_index that the vertical step reads
 
@@ -506,23 +526,28 @@ def correct(projections, thetas, z_index, gd_params, sigma=3, naive_params=None,
         shift_projections(projections, dx, dy) are the aligned projections
     '''
     projections = np.asarray(projections, dtype=np.float32)
+    x_rows = [z_index + offset for offset in row_offsets]
+    if min(x_rows) < 0 or max(x_rows) >= projections.shape[1]:
+        raise ValueError(f'rows {x_rows} of the horizontal step leave the detector ({projections.shape[1]} rows): change z_index or row_offsets')
+    if vertical and not k_rows <= z_index < projections.shape[1] - k_rows:
+        raise ValueError(f'the vertical step reads {k_rows} rows on each side of z_index: change z_index or k_rows')
 
     naive_dx, naive_dy = naive_stable(projections, **(naive_params or {}))
     naive_dx = reduce_empty(naive_dx, thetas)
 
-    sinogram = shift_projections(projections, naive_dx.astype(np.float32), naive_dy.astype(np.float32))[:, z_index]
+    stabilized = shift_projections(projections, naive_dx.astype(np.float32), naive_dy.astype(np.float32))
+    sinograms = np.ascontiguousarray(np.swapaxes(stabilized[:, x_rows], 0, 1)) # (n_rows, n_angles, W)
+    del stabilized
     gd_dx = None
     for params in gd_params:
-        stage_dx = x_gd_correction(sinogram, thetas, gd_dx, sigma=sigma, normalize=constrained, pin=constrained,
-                                   verbose=verbose, device=device, **params)
-        gd_dx = stage_dx if gd_dx is None else gd_dx + stage_dx
-    gd_dx = gd_dx.astype(np.float64)
+        gd_dx = x_gd_correction(sinograms, thetas, gd_dx, sigma=sigma, normalize=normalize, pin=pin,
+                                verbose=verbose, device=device, **params)
 
     gd_dy = np.zeros(len(thetas))
     if vertical:
         rows = rows_for_y(projections, naive_dx - gd_dx, naive_dy, z_index, k_rows)
         gd_dy = y_gd_correction(rows, thetas, circle_ratio=gd_params[0].get('circle_ratio', 1.0),
-                                region_crop=gd_params[0].get('region_crop'), verbose=verbose, device=device).astype(np.float64)
+                                region_crop=gd_params[0].get('region_crop'), normalize=normalize, verbose=verbose, device=device).astype(np.float64)
 
     return dict(naive_dx=naive_dx, naive_dy=naive_dy, gd_dx=gd_dx, gd_dy=gd_dy,
                 dx=naive_dx - gd_dx, dy=naive_dy - gd_dy)

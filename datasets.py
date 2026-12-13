@@ -3,10 +3,9 @@ Settings of the paper for every data set, and readers for the file formats of th
 
 A setting is the arguments of shake_correction.correct():
     naive_params  keypoint detector of naive stabilization and its parameters (steps is k_max)
-    z_index       detector row of the horizontal step
+    z_index       central detector row of both refinement steps
     gd_params     scales of the horizontal step, coarse to fine
     sigma         Gaussian width of the horizontal step in pixels
-    vertical      whether the paper shows the scan with the vertical step
 '''
 import struct
 
@@ -26,22 +25,22 @@ def sift(contrastThreshold=0.04, nOctaveLayers=8, sigma=1.0, steps=2):
 ORB = dict(method='ORB', steps=2)
 
 SETTINGS = {
-    # synthetic data: 360 projections of 350 x 512 pixels, see make_lung.py
-    'Lung': dict(naive_params=sift(0.005, 10, 0.8, steps=10), z_index=100, gd_params=scales((64, 32, 4), 1.0), sigma=2, vertical=True),
+    # lung phantom: 360 projections of 350 x 768 pixels, see make_lung.py
+    'Lung': dict(naive_params=sift(0.005, 10, 0.8, steps=10), z_index=100, gd_params=scales((64, 32, 4), 1.0), sigma=2),
     # the same with added noise: a wider first blur of SIFT, which otherwise returns keypoints of the noise
-    'LungNoisy': dict(naive_params=sift(0.005, 10, 2.4, steps=10), z_index=100, gd_params=scales((64, 32, 4), 1.0), sigma=2, vertical=True),
+    'LungNoisy': dict(naive_params=sift(0.005, 10, 2.4, steps=10), z_index=100, gd_params=scales((64, 32, 4), 1.0), sigma=2),
 
     # synchrotron scans of Cheng et al. 2014
-    'HeLa1': dict(naive_params=ORB, z_index=430, gd_params=scales((64, 32, 16, 4, 2), 1.0), sigma=3, vertical=True),
-    'HeLa2': dict(naive_params=ORB, z_index=500, gd_params=scales((64, 32, 16, 4, 2), 1.0), sigma=3, vertical=True),
-    'A1': dict(naive_params=sift(), z_index=500, gd_params=scales((16, ), 0.8, n_iters=500), sigma=3, vertical=False),
-    # the loss is restricted to a region of the slice, because air bubbles in the sample expand during the scan
-    'A2': dict(naive_params=sift(), z_index=765, gd_params=scales((8, ), 1.0, n_iters=500, region_crop={'x': (300, 500), 'y': (300, 550)}), sigma=3, vertical=False),
-    'A4': dict(naive_params=sift(sigma=1.6), z_index=510, gd_params=scales((64, 16, 4), 0.8), sigma=3, vertical=False),
+    'HeLa1': dict(naive_params=ORB, z_index=430, gd_params=scales((64, 32, 16, 4, 2), 1.0), sigma=3),
+    'HeLa2': dict(naive_params=ORB, z_index=500, gd_params=scales((64, 32, 16, 4, 2), 1.0), sigma=3),
+    'A1': dict(naive_params=sift(), z_index=500, gd_params=scales((16, ), 0.8, n_iters=500), sigma=3),
+    'A2': dict(naive_params=sift(), z_index=765, gd_params=scales((8, ), 1.0, n_iters=500), sigma=3),
+    # rows chosen by visual inspection: centered at 510, the method did not reach a usable alignment
+    'A4': dict(naive_params=sift(sigma=1.6), z_index=700, gd_params=scales((64, 16, 4), 0.8), sigma=3),
     # naive stabilization fails on the last 22 projections of A6; the paper shows the first 267 (keep=267 in read_projections)
-    'A6': dict(naive_params=sift(), z_index=500, gd_params=scales((64, 16, 4), 1.0), sigma=3, vertical=False),
-    'A7': dict(naive_params=sift(), z_index=200, gd_params=scales((64, 16, 4), 1.0), sigma=3, vertical=False),
-    'B2': dict(naive_params=sift(sigma=1.6), z_index=500, gd_params=scales((32, 8), 1.0), sigma=3, vertical=False),
+    'A6': dict(naive_params=sift(), z_index=500, gd_params=scales((64, 16, 4), 1.0), sigma=3),
+    'A7': dict(naive_params=sift(), z_index=200, gd_params=scales((64, 16, 4), 1.0), sigma=3),
+    'B2': dict(naive_params=sift(sigma=1.6), z_index=500, gd_params=scales((32, 8), 1.0), sigma=3),
 }
 
 def read_ipt_file(file_path):
