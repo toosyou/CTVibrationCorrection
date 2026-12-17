@@ -41,12 +41,13 @@ def clean_projections(dicom_folder, width=768):
     projections /= projections.max()
     return projections, thetas
 
-def jitter(projections, seed, noise=0.0):
+def displace(projections, seed, noise=0.0):
+    '''Displace every projection by uniform random amounts on both axes, then add Gaussian noise'''
     np.random.seed(seed)
     true_dx = np.random.uniform(-20, 20, size=projections.shape[0]).astype(np.float32)
     true_dy = np.random.uniform(-20, 20, size=projections.shape[0]).astype(np.float32)
     projections = shift_projections(projections, true_dx, true_dy)
-    if noise > 0: # detector noise: added after the jitter
+    if noise > 0: # detector noise: added after the displacement
         rng = np.random.default_rng(100000 + seed)
         projections = projections + rng.normal(0, noise, projections.shape).astype(np.float32)
     return projections, true_dx, true_dy
@@ -62,7 +63,7 @@ if __name__ == '__main__':
     if args.width < 512 or args.width % 2: ap.error('--width has to be even and at least 512')
 
     projections, thetas = clean_projections(args.dicom_folder, args.width)
-    projections, true_dx, true_dy = jitter(projections, args.seed, args.noise)
+    projections, true_dx, true_dy = displace(projections, args.seed, args.noise)
 
     os.makedirs(args.out, exist_ok=True)
     for name, value in (('projections', projections), ('thetas', thetas), ('true_dx', true_dx), ('true_dy', true_dy)):

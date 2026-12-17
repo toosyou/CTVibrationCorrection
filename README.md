@@ -10,7 +10,7 @@ The method has three steps.
 2. **Horizontal step.** The sinograms of five detector rows, 20 rows apart, are ramp-filtered, smoothed with a Gaussian along the detector and resampled on a grid four times finer. They share one displacement per projection. Each row is backprojected into a temporary slice, and the displacements are refined from coarse to fine scales with the Adam optimizer. The loss is the normalized total variation of the temporary slices, averaged over the five rows.
 3. **Vertical step.** Five adjacent detector rows are read at vertically displaced positions and backprojected into a temporary slab. The vertical displacements are refined in the same way, on the normalized total variation of the slab.
 
-The total variation also falls when structure leaves the field of view. Two constraints counter this. **Normalization** divides the total variation by the root-mean-square gradient, in both steps. **Pinning** removes the part `b cos θ + c sin θ` from the horizontal displacements at every iteration, so the optimization cannot translate the object.
+The total variation also falls when structure leaves the field of view. Normalization and pinning counter this. **Normalization** divides the total variation by the root-mean-square gradient, in both steps. **Pinning** removes the part `b cos θ + c sin θ` from the horizontal displacements at every iteration, so the optimization cannot translate the object.
 
 ![Correction of simulated vibration on the lung phantom](docs/lung_correction.png)
 
@@ -128,7 +128,7 @@ For a new scan:
 - **Rows.** The five rows must lie inside the detector and should cross the object. If the result is not usable, try another z₀.
 - **Scales.** A scale factor must not exceed the number of projections. The scans of the paper with about 300 projections used two or three scales, such as 64, 16, 4.
 - **Gaussian width σ.** We suggest three runs with σ = 3 pixels on a 1,024-pixel detector, or 2 pixels on a 512-pixel detector. Accept the result when the three sets of displacements agree within 0.5 pixels (root mean square, after the fitted `b cos θ + c sin θ` has been removed from their difference) and no displacement exceeds 300 pixels. Otherwise increase σ by 1 pixel. This procedure was derived on the scans of the paper and has not been tested on others.
-- **Vertical step.** It reads 12 rows above and below the row z₀ (`k_rows`). The window has to be wider than the vertical error that remains after naive stabilization.
+- **Vertical step.** It reads 12 rows above and below the row z₀ (`k_rows`). The band has to be wider than the vertical error that remains after naive stabilization.
 - **Noisy projections.** With the default first blur, SIFT can return mostly keypoints of the noise. Raise `sigma` in `naive_params` (see `LungNoisy`).
 - **Keypoints.** `naive_stable` prints a warning when projections cannot be matched with their predecessor. If this happens for more than a few projections, change the detector or its parameters.
 
