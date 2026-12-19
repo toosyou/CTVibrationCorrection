@@ -67,7 +67,9 @@ if __name__ == '__main__':
     if args.sigma is not None: setting['sigma'] = args.sigma
     if args.keypoints is not None: setting['naive_params'] = dict(setting['naive_params'], method=args.keypoints)
     if args.scales is not None:
-        setting['gd_params'] = datasets.scales(args.scales, 1.0)
+        # keep the mask and the iteration limit of --dataset, which are the same at all of its scales
+        base = setting['gd_params'][0] if 'gd_params' in setting else dict(circle_ratio=1.0, n_iters=1000)
+        setting['gd_params'] = [dict(base, scale_factor=s) for s in args.scales]
     if 'gd_params' not in setting or 'z_index' not in setting:
         ap.error('give --dataset, or both --z-index and --scales')
     setting['gd_params'] = [dict(params) for params in setting['gd_params']]

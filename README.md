@@ -1,6 +1,6 @@
 # Vibration correction for X-ray nanotomography by optimizing the total variation
 
-Code of the method described in the manuscript *Vibration Correction in Synchrotron X-ray Nanotomography by Gradient-Based Optimization of the Total Variation* (in preparation).
+Code of the method described in the manuscript *Vibration Correction in Synchrotron X-ray Nanotomography by Gradient-Based Optimization of the Total Variation* (under review).
 
 In a nanotomography scan the sample moves by an unknown amount between projections. This code estimates one horizontal and one vertical displacement per projection, so that filtered backprojection of the shifted projections gives a sharp volume. It needs no markers and tracks no features across the rotation. It assumes parallel-beam geometry, known projection angles and a rotation axis parallel to the vertical axis of the detector.
 
